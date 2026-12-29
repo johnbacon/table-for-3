@@ -1,11 +1,11 @@
 // sound: the songs are ready-made loops in music/, the effects are played live by a small synth
 const Sound = window.Sound = {};
 {
-  const frozen = new Set(); let ac = null, out = null, music = null, fxBus = null, cur = null, want = null; const ready = new Map(); let muted = false; try { muted = localStorage.getItem('table-for-3-mute') === '1'; } catch { }
+  const frozen = new Set(); let ac = null, out = null, music = null, fxBus = null, cur = null, want = null, turn = 0, coming = null; const ready = new Map(); let muted = false; try { muted = localStorage.getItem('table-for-3-mute') === '1'; } catch { }
   const hz = m => 440 * 2 ** ((m - 69) / 12);
   Sound.isMuted = () => muted;
   Sound.wake = () => { if (!ac) { const A = window.AudioContext || window.webkitAudioContext; if (!A) return; ac = new A(); out = ac.createGain(); out.gain.value = muted ? 0 : .9; const lim = ac.createDynamicsCompressor(); lim.threshold.value = -8; lim.ratio.value = 6; lim.attack.value = .003; lim.release.value = .12; out.connect(lim).connect(ac.destination); music = ac.createGain(); music.gain.value = .62; music.connect(out); fxBus = ac.createGain(); fxBus.gain.value = .8; fxBus.connect(out); Sound.ac = ac; }
-    if (ac.state !== 'running' && !frozen.size) ac.resume?.().catch(() => { }); if (want && !cur) Sound.play(want); };
+    if (ac.state !== 'running' && !frozen.size) ac.resume?.().catch(() => { }); if (want && !cur && coming !== want) Sound.play(want); };
   Sound.mute = on => { muted = on ?? !muted; try { localStorage.setItem('table-for-3-mute', muted ? '1' : '0'); } catch { } if (out) out.gain.setTargetAtTime(muted ? 0 : .9, ac.currentTime, .02); };
   Sound.freeze = (why, on) => { on ? frozen.add(why) : frozen.delete(why); if (!ac) return; (frozen.size ? ac.suspend() : ac.resume()).catch(() => { }); };   // stops the clock of the song as well
   Sound.duck = on => music?.gain.setTargetAtTime(on ? .12 : .62, ac.currentTime, .05);
@@ -36,8 +36,9 @@ const Sound = window.Sound = {};
       Sound.SING = T.map(([b, l, m]) => [b + 8, l, m]); Sound.SINGBPM = 128; }
   const load = async name => { const [len, loop] = LEN[name], r = await fetch('music/' + name + '.mp3'); if (!r.ok) throw 0; const raw = await r.arrayBuffer(), buf = await new Promise((ok, no) => { const p = ac.decodeAudioData(raw, ok, no); p?.catch?.(no); }); let skip = 0; if (!loop) { const d = buf.getChannelData(0), e = buf.getChannelData(buf.numberOfChannels - 1), end = buf.sampleRate * .3; let i = 0; while (i < end && Math.abs(d[i]) < .07 && Math.abs(e[i]) < .07) i++; skip = i < end ? i / buf.sampleRate : 0; } return { buf, loop: !!loop, len, skip }; };   // skip: the silence that some browsers leave in front of an mp3
   Sound.prep = name => { if (!ac || !LEN[name]) return null; if (!ready.has(name)) ready.set(name, load(name).catch(() => { ready.delete(name); return null; })); return ready.get(name); };
-  Sound.stop = (fade = .06) => { want = null; if (cur) { const { s, g } = cur; g.gain.setTargetAtTime(0, ac.currentTime, fade / 3); s.stop(ac.currentTime + fade * 2); cur = null; } };
-  Sound.play = async (name, then) => { if (want === name && cur) return; Sound.stop(); want = name; if (!ac) return; const r = await Sound.prep(name); if (!r || want !== name) return; const s = ac.createBufferSource(), g = ac.createGain(); s.buffer = r.buf; if (r.loop) { s.loop = true; s.loopStart = PRE; s.loopEnd = PRE + r.len; } g.gain.value = LOUD; s.connect(g).connect(music); const at = ac.currentTime + .05; s.start(at, r.loop ? PRE : r.skip); cur = { s, g, at, name }; then?.(at); };
+  // one song at a time: each play or stop takes a new turn, and a song that finishes loading after its turn has passed is never started
+  Sound.stop = (fade = .06) => { turn++; want = coming = null; if (cur) { const { s, g } = cur; g.gain.setTargetAtTime(0, ac.currentTime, fade / 3); s.stop(ac.currentTime + fade * 2); cur = null; } };
+  Sound.play = async (name, then) => { if (want === name && cur) return; Sound.stop(); want = name; if (!ac) return; const mine = turn; coming = name; const r = await Sound.prep(name); if (mine !== turn) return; coming = null; if (!r) return; const s = ac.createBufferSource(), g = ac.createGain(); s.buffer = r.buf; if (r.loop) { s.loop = true; s.loopStart = PRE; s.loopEnd = PRE + r.len; } g.gain.value = LOUD; s.connect(g).connect(music); const at = ac.currentTime + .05; s.start(at, r.loop ? PRE : r.skip); cur = { s, g, at, name }; then?.(at); };
   Sound.at = () => cur ? ac.currentTime - cur.at - Math.min(.12, ac.outputLatency || ac.baseLatency || 0) : null;   // seconds into the song, as heard
   Sound.now = () => cur?.name;
 
